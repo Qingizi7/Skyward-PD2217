@@ -216,20 +216,76 @@ impl<'a> KeyMint<'a> {
         let operation = match self.begin(key_blob, app_id, nonce, note) {
             Ok(operation) => operation,
             Err(e) if status::refused_with(&e) == Some(KEY_REQUIRES_UPGRADE) => {
-                // The phone's firmware has moved on since this key was
-                // made. Renewing it gives a key for the firmware running
-                // now; the one on disk is left as it is, so nothing of the
-                // phone's own is changed by reading it here.
-                let renewed = self
-                    .upgrade(key_blob, |call| Self::gcm_params(call, app_id, nonce))
-                    .context("renew the key for the firmware running now")?;
-                self.begin(&renewed, app_id, nonce, note)?
+                // Some services weigh the operation's own parameters when
+                // they weigh a key against the build, and count the purpose
+                // or the block mode here as something the key does not
+                // carry. Ask again with only the parameters vold gives
+                // before taking the key for one of an older build.
+                let asked = self.begin_the_way_vold_asks(key_blob, app_id, nonce, note);
+                match asked {
+                    Ok(operation) => operation,
+                    Err(_) => {
+                        // The phone's firmware has moved on since this key
+                        // was made. Renewing it gives a key for the
+                        // firmware running now; the one on disk is left as
+                        // it is, so nothing of the phone's own is changed
+                        // by reading it here.
+                        //
+                        // Android renews this very key in vold through
+                        // keystore2, which hands the service the parameters
+                        // the operation was opened with: how long the tag
+                        // is, what the key is bound to, and the nonce. The
+                        // purpose is an argument of the call, not one of
+                        // the parameters. A renewal given the purpose, the
+                        // block mode or the padding instead is turned away
+                        // with INVALID_TAG.
+                        let renewed = self.renew(key_blob, app_id, nonce).context("renew the key for the firmware running now")?;
+                        match self.begin(&renewed, app_id, nonce, note) {
+                            Ok(operation) => operation,
+                            Err(opened) => {
+                                // Where the service would not take the
+                                // purpose among the operation's
+                                // parameters, open the decryption the way
+                                // vold asks for one.
+                                self.begin_the_way_vold_asks(&renewed, app_id, nonce, note)
+                                    .with_context(|| format!("start a decryption of the renewed key: {opened:#}"))?
+                            }
+                        }
+                    }
+                }
             }
             Err(e) => return Err(e),
         };
         let mut out = self.update(&operation, body)?;
         out.extend_from_slice(&self.finish(&operation)?);
         Ok(out)
+    }
+
+    /// A key for the firmware running now, from one made under an older
+    /// build. The service accepts a renewal only for the parameters it
+    /// knows of the key, so the shapes Android itself uses are tried in
+    /// turn, each naming what the key is bound to first; a shape the
+    /// service does not take leaves the key untouched.
+    fn renew(&self, key_blob: &[u8], app_id: &[u8], nonce: &[u8]) -> Result<Vec<u8>> {
+        let shapes: [(&str, fn(&mut Parcel, &[u8], &[u8])); 3] = [
+            ("the tag length, the binding and the nonce", Self::vold_params),
+            ("the tag length and the binding", Self::binding_and_length),
+            ("only the binding", Self::binding),
+        ];
+        let mut turned_down = Vec::new();
+        for (what, params) in shapes {
+            match self.upgrade(key_blob, |call| params(call, app_id, nonce)) {
+                Ok(renewed) => {
+                    let _ = skyward_sys::kmsg(&format!("renewed the key with {what}"));
+                    return Ok(renewed);
+                }
+                Err(e) => {
+                    let _ = skyward_sys::kmsg(&format!("renewing the key with {what} failed: {e:#}"));
+                    turned_down.push(format!("with {what}: {e:#}"));
+                }
+            }
+        }
+        anyhow::bail!("the service turned down every way of renewing it ({})", turned_down.join("; "))
     }
 
     /// What the key service has to be told to use an AES-GCM key: how it is
@@ -253,12 +309,55 @@ impl<'a> KeyMint<'a> {
         parameter(call, TAG_PURPOSE, Value::Enum(VALUE_KEY_PURPOSE, PURPOSE_DECRYPT));
     }
 
+    /// The parameters Android's vold opens its decryption with, and the
+    /// ones keystore2 passes on to a renewal: how long the tag is, what
+    /// the key is bound to, and the nonce. The purpose is the call's own
+    /// argument and is not repeated here, since some services turn a
+    /// purpose among the parameters away.
+    fn vold_params(call: &mut Parcel, app_id: &[u8], nonce: &[u8]) {
+        call.i32(if app_id.is_empty() { 2 } else { 3 });
+        parameter(call, TAG_MAC_LENGTH, Value::Integer(128));
+        if !app_id.is_empty() {
+            parameter(call, TAG_APPLICATION_ID, Value::Blob(app_id));
+        }
+        parameter(call, TAG_NONCE, Value::Blob(nonce));
+    }
+
+    /// The tag length and what the key is bound to.
+    fn binding_and_length(call: &mut Parcel, app_id: &[u8], _: &[u8]) {
+        call.i32(if app_id.is_empty() { 1 } else { 2 });
+        parameter(call, TAG_MAC_LENGTH, Value::Integer(128));
+        if !app_id.is_empty() {
+            parameter(call, TAG_APPLICATION_ID, Value::Blob(app_id));
+        }
+    }
+
+    /// What a key is bound to, and nothing else.
+    fn binding(call: &mut Parcel, app_id: &[u8], _: &[u8]) {
+        match app_id.is_empty() {
+            true => call.i32(0),
+            false => {
+                call.i32(1);
+                parameter(call, TAG_APPLICATION_ID, Value::Blob(app_id));
+            }
+        }
+    }
+
     /// Open a decryption with the key service and keep hold of it.
     fn begin(&self, key_blob: &[u8], app_id: &[u8], nonce: &[u8], note: Option<&Token>) -> Result<Handle<'a>> {
+        self.begin_with(key_blob, note, |call| Self::gcm_params(call, app_id, nonce))
+    }
+
+    /// Open a decryption with the parameters vold asks with.
+    fn begin_the_way_vold_asks(&self, key_blob: &[u8], app_id: &[u8], nonce: &[u8], note: Option<&Token>) -> Result<Handle<'a>> {
+        self.begin_with(key_blob, note, |call| Self::vold_params(call, app_id, nonce))
+    }
+
+    fn begin_with(&self, key_blob: &[u8], note: Option<&Token>, params: impl FnOnce(&mut Parcel)) -> Result<Handle<'a>> {
         let mut call = Parcel::call(DEVICE);
         call.i32(PURPOSE_DECRYPT);
         call.blob(key_blob);
-        Self::gcm_params(&mut call, app_id, nonce);
+        params(&mut call);
         // A key guarded by the screen lock takes the note the secure world
         // wrote when the user answered it; one that is not guarded takes
         // nothing, and is refused nothing for carrying a note either.

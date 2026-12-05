@@ -8,8 +8,56 @@ use std::path::{Path, PathBuf};
 
 mod avb;
 mod described;
+mod v0;
 
 use skyward_bootimg::{BootImage, Ramdisk};
+use v0::BootImageV0;
+
+/// A stock recovery image: a version 3 or 4 boot image, as the packer
+/// writes, or the version 2 image vivo's recovery partitions still hold.
+enum StockImage {
+    V3(BootImage),
+    V0(BootImageV0),
+}
+
+impl StockImage {
+    fn read(path: &Path) -> Result<Self> {
+        let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+        if BootImageV0::owns(&bytes) {
+            Ok(Self::V0(BootImageV0::parse(&bytes).with_context(|| format!("read {}", path.display()))?))
+        } else {
+            Ok(Self::V3(BootImage::parse(&bytes).with_context(|| format!("read {}", path.display()))?))
+        }
+    }
+
+    fn ramdisk(&self) -> &[u8] {
+        match self {
+            Self::V3(image) => &image.ramdisk,
+            Self::V0(image) => &image.ramdisk,
+        }
+    }
+
+    fn kernel_len(&self) -> usize {
+        match self {
+            Self::V3(image) => image.kernel.len(),
+            Self::V0(image) => image.kernel.len(),
+        }
+    }
+
+    fn set_ramdisk(&mut self, ramdisk: Vec<u8>) {
+        match self {
+            Self::V3(image) => image.ramdisk = ramdisk,
+            Self::V0(image) => image.set_ramdisk(ramdisk),
+        }
+    }
+
+    fn to_bytes(&self) -> Result<Vec<u8>> {
+        match self {
+            Self::V3(image) => image.to_bytes(),
+            Self::V0(image) => image.to_bytes(),
+        }
+    }
+}
 
 /// Builds Skyward recovery images from a device's own stock images.
 #[derive(Parser)]
@@ -132,8 +180,8 @@ fn main() -> Result<()> {
         }
         Cmd::Recovery { stock, binary, system_init, config, font, mono, mono_license, libraries, out } => {
             let size = partition_size(&stock)?;
-            let mut img = BootImage::read(&stock)?;
-            let mut rd = Ramdisk::decode(&img.ramdisk)?;
+            let mut img = StockImage::read(&stock)?;
+            let mut rd = Ramdisk::decode(img.ramdisk())?;
             // A stock recovery ramdisk has no third-party tree; refuse to build
             // on top of another custom recovery.
             if let Some(e) = rd.entries.iter().find(|e| e.name == "FFiles" || e.name.starts_with("twres")) {
@@ -182,9 +230,24 @@ fn main() -> Result<()> {
             let mut props = without(stock_props, &BUILD_VERSION);
             props.extend_from_slice(b"\nro.secure=0\nro.adb.secure=0\nro.debuggable=1\nro.ota.allow_downgrade=true\n");
             rd.replace(paths::PROP_DEFAULT, props)?;
-            img.ramdisk = rd.encode()?;
+            img.set_ramdisk(rd.encode()?);
             let bytes = img.to_bytes()?;
-            write(&out, &img, &avb::footed(&bytes, "recovery", size, &Sha256::digest(&bytes))?)
+            // The stock image's build properties are kept in the footer, as
+            // the bootloader reads them to tell the secure world which boot
+            // patch level it runs; without them the phone's keys look like
+            // those of a newer build and the key service refuses them.
+            let stock_bytes = std::fs::read(&stock).with_context(|| format!("read {}", stock.display()))?;
+            let properties = avb::properties(&stock_bytes).with_context(|| format!("read the build properties in {}", stock.display()))?;
+            let image = avb::footed(&bytes, "recovery", size, &Sha256::digest(&bytes), &properties)?;
+            std::fs::write(&out, &image).with_context(|| format!("write {}", out.display()))?;
+            println!(
+                "wrote {} ({} bytes kernel, {} bytes ramdisk, {} bytes in all)",
+                out.display(),
+                img.kernel_len(),
+                img.ramdisk().len(),
+                image.len()
+            );
+            Ok(())
         }
         Cmd::Stock { config, out } => {
             let stock = skyward_config::DeviceConfig::load(&config)?.stock.with_context(|| format!("{} names no stock build", config.display()))?;

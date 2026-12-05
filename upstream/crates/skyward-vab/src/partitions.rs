@@ -85,11 +85,17 @@ fn map_and_mount(p: &Partition, devices: &[(u32, u32)], slot: Slot) -> Result<Mo
 }
 
 /// The slot's partitions that hold data. Copy-on-write partitions such as
-/// odm_b-cow end in -cow and stay out.
+/// odm_b-cow end in -cow and stay out. A phone that keeps one copy of each
+/// partition names them without a slot suffix, and its super has no
+/// copy-on-write partitions.
 fn slot_partitions(md: &Metadata, slot: Slot) -> Vec<&Partition> {
+    let suffix = slot.suffix();
     md.partitions
         .iter()
-        .filter(|p| p.name.ends_with(slot.suffix()) && !p.extents.is_empty() && p.attributes & ATTR_DISABLED == 0)
+        .filter(|p| {
+            let named = if suffix.is_empty() { !p.name.ends_with("-cow") } else { p.name.ends_with(suffix) };
+            named && !p.extents.is_empty() && p.attributes & ATTR_DISABLED == 0
+        })
         .collect()
 }
 

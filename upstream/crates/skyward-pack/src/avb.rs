@@ -6,7 +6,7 @@
 //! anything but a vbmeta image, as a stock footer left behind an image
 //! written over the start of the partition does.
 
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use sha2::{Digest, Sha256};
 
 /// The unit avbtool lays an image and its vbmeta image out in.
@@ -14,14 +14,56 @@ const BLOCK: usize = 4096;
 const FOOTER_LEN: usize = 64;
 const HEADER_LEN: usize = 256;
 const TAG_HASH: u64 = 2;
+const TAG_PROPERTY: u64 = 0;
 const RELEASE: &[u8] = b"skyward-pack";
+
+fn be_u64(at: &[u8]) -> u64 {
+    u64::from_be_bytes(at[..8].try_into().expect("eight bytes"))
+}
+
+/// The build properties the stock image's own vbmeta carries, kept whole:
+/// the bootloader reads them to tell the secure world which build it boots,
+/// and the keys of the installed system are bound to them. A recovery built
+/// without them reports no boot patch level, and the secure world then
+/// takes keys the installed system made for keys of a newer build, which it
+/// will not renew.
+pub fn properties(stock: &[u8]) -> Result<Vec<u8>> {
+    ensure!(stock.len() >= FOOTER_LEN, "the stock image is too short to hold an AVB footer");
+    let footer = &stock[stock.len() - FOOTER_LEN..];
+    ensure!(&footer[..4] == b"AVBf", "the stock image does not end in an AVB footer");
+    let offset = be_u64(&footer[20..28]);
+    let size = be_u64(&footer[28..36]);
+    let (offset, size) = (usize::try_from(offset)?, usize::try_from(size)?);
+    ensure!(offset.checked_add(size).is_some_and(|end| end <= stock.len()), "the stock image's vbmeta image lies outside it");
+    let vbmeta = &stock[offset..offset + size];
+    ensure!(vbmeta.len() >= HEADER_LEN && &vbmeta[..4] == b"AVB0", "the stock image's footer names no vbmeta image");
+    let aux_start = HEADER_LEN + usize::try_from(be_u64(&vbmeta[12..20])).context("read the stock image's authentication block size")?;
+    let desc_offset = usize::try_from(be_u64(&vbmeta[96..104])).context("read where the stock image's descriptors start")?;
+    let desc_size = usize::try_from(be_u64(&vbmeta[104..112])).context("read how long the stock image's descriptors are")?;
+    ensure!(aux_start + desc_offset + desc_size <= vbmeta.len(), "the stock image's descriptors lie outside its vbmeta image");
+    let mut at = desc_offset;
+    let end = desc_offset + desc_size;
+    let mut properties = Vec::new();
+    while at + 16 <= end {
+        let tag = be_u64(&vbmeta[aux_start + at..]);
+        let following = usize::try_from(be_u64(&vbmeta[aux_start + at + 8..])).context("read a descriptor's length")?;
+        ensure!(at + 16 + following <= end, "a descriptor of the stock image runs past its vbmeta image");
+        if tag == TAG_PROPERTY {
+            properties.extend_from_slice(&vbmeta[aux_start + at..aux_start + at + 16 + following]);
+        }
+        at += 16 + following;
+    }
+    Ok(properties)
+}
 
 /// `image` grown to fill a `partition_size`-byte partition named
 /// `partition`: the image, its vbmeta image from the next block on, and the
 /// footer locating that in the partition's last bytes, zeros between.
-pub fn footed(image: &[u8], partition: &str, partition_size: usize, salt: &[u8]) -> Result<Vec<u8>> {
+pub fn footed(image: &[u8], partition: &str, partition_size: usize, salt: &[u8], properties: &[u8]) -> Result<Vec<u8>> {
     let digest = Sha256::new().chain_update(salt).chain_update(image).finalize();
-    let vbmeta = vbmeta(&hash_descriptor(image.len() as u64, partition, salt, &digest));
+    let mut descriptors = hash_descriptor(image.len() as u64, partition, salt, &digest);
+    descriptors.extend_from_slice(properties);
+    let vbmeta = vbmeta(&descriptors);
     let offset = image.len().next_multiple_of(BLOCK);
     let end = offset + vbmeta.len().next_multiple_of(BLOCK);
     ensure!(
@@ -118,7 +160,7 @@ mod tests {
     #[test]
     fn the_footer_is_avbtools_byte_for_byte() {
         for len in [4096, 1000] {
-            let got = footed(&vec![b'S'; len], "recovery", 81920, &SALT).unwrap();
+            let got = footed(&vec![b'S'; len], "recovery", 81920, &SALT, &[]).unwrap();
             assert!(got == avbtool(len), "a {len}-byte image");
         }
     }
@@ -126,7 +168,7 @@ mod tests {
     #[test]
     fn an_image_that_leaves_no_room_for_its_vbmeta_and_footer_is_refused() {
         let image = vec![b'S'; 8192];
-        assert!(footed(&image, "recovery", 16384, &SALT).is_ok(), "a block each for the vbmeta image and the footer");
-        assert!(footed(&image, "recovery", 12288, &SALT).is_err());
+        assert!(footed(&image, "recovery", 16384, &SALT, &[]).is_ok(), "a block each for the vbmeta image and the footer");
+        assert!(footed(&image, "recovery", 12288, &SALT, &[]).is_err());
     }
 }

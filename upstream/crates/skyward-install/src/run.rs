@@ -854,7 +854,7 @@ fn run_script(ctx: &mut Context, size: u64) -> Result<Done> {
             Ok(other) => bail!("a script waiting to be agreed to was told {other:?}"),
         }
     }
-    let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
+    let slot = skyward_vab::device_slot()?;
     extract_script()?;
     shell_at_sbin()?;
     let kept = hold(ctx, slot)?;
@@ -878,7 +878,8 @@ fn run_script(ctx: &mut Context, size: u64) -> Result<Done> {
     // the recovery of the slot that starts next, which a package that
     // installs to the other slot switches to.
     if let Some(kept) = &kept {
-        reflash(ctx, kept, skyward_vab::boot::next_slot().context("ask which slot starts next"));
+        let next = if skyward_vab::is_ab() { skyward_vab::boot::next_slot().context("ask which slot starts next") } else { Ok(slot) };
+        reflash(ctx, kept, next);
     }
     let (code, wipe_cache) = ran?;
     Ok(Done::Script { code, wipe_cache })

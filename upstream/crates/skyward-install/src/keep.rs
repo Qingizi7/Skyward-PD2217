@@ -41,6 +41,12 @@ impl Kept {
     /// slot does not hold Skyward, as when it was started without being
     /// flashed.
     pub fn hold(dir: &Path, current: Slot) -> Result<Option<Kept>> {
+        // A phone that keeps one copy of each partition has one recovery
+        // partition, named without a slot suffix.
+        if !skyward_vab::is_ab() {
+            let (held, image) = read(&image::device(dir, PARTITION, Slot::A))?;
+            return Ok(held.skyward.then(|| Kept { dir: dir.to_path_buf(), image, own: held.digest, before: [held, held] }));
+        }
         let (a, image_a) = read(&image::device(dir, PARTITION, Slot::A))?;
         let (b, image_b) = read(&image::device(dir, PARTITION, Slot::B))?;
         let (held, image) = match current {
@@ -54,6 +60,10 @@ impl Kept {
     /// the partitions hold once the install is done; `next` is the slot
     /// that starts next.
     pub fn wanted(&self, next: Slot) -> Result<Vec<Slot>> {
+        if !skyward_vab::is_ab() {
+            let (after, _) = read(&image::device(&self.dir, PARTITION, Slot::A))?;
+            return Ok(if after.digest != self.own { vec![Slot::A] } else { Vec::new() });
+        }
         let (a, _) = read(&image::device(&self.dir, PARTITION, Slot::A))?;
         let (b, _) = read(&image::device(&self.dir, PARTITION, Slot::B))?;
         Ok(restore(self.before, [a, b], self.own, next))

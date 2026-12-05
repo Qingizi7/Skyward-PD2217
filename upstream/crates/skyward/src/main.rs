@@ -224,14 +224,17 @@ enum Cmd {
 }
 
 fn main() -> Result<()> {
-    // init starts the recovery service by path with no arguments.
-    let started_as = std::env::args_os().next().unwrap_or_default();
+    // init starts the recovery service by path with no arguments; given
+    // arguments, the binary is being used as the command-line tool it
+    // also is, even under the name `recovery`.
+    let mut argv = std::env::args_os();
+    let started_as = argv.next().unwrap_or_default();
     let name = Path::new(&started_as).file_name().unwrap_or_default();
-    if name == "recovery" {
+    let args: Vec<_> = argv.collect();
+    if name == "recovery" && args.is_empty() {
         return recovery();
     }
     // Install scripts run the commands linked to this binary by their names.
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
     if let Some(code) = skyward_install::commands::run(name, &args) {
         std::process::exit(code);
     }
@@ -438,6 +441,7 @@ fn main() -> Result<()> {
         #[cfg(target_os = "android")]
         Cmd::Ui { config, font, mono, unlock, dump } => {
             let cfg = DeviceConfig::load(&config)?;
+            skyward_vab::set_ab(cfg.device.ab);
             let start = if unlock { skyward_ui::app::Screen::Decrypt } else { skyward_ui::app::Screen::Home };
             // The programs the recovery service started for the phone's
             // keys are read from the partitions again, as it read them;
@@ -453,7 +457,7 @@ fn main() -> Result<()> {
 }
 
 fn booted_slot() -> Result<skyward_vab::Slot> {
-    skyward_vab::current_slot()?.context("not an A/B device")
+    skyward_vab::device_slot()
 }
 
 fn lp(super_dev: &Path, slot: Option<u32>) -> Result<()> {
@@ -547,9 +551,13 @@ fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Fou
     }
     // A phone's own driver may keep the port a device until told it may be
     // a host, and a drive plugged into an OTG adapter then shows at once.
+    // A switch the driver does not make is no reason to leave the key
+    // services unstarted: the phone still decrypts its data without it.
     if let Some(host) = cfg.usb.as_ref().and_then(|u| u.host_mode.as_ref()) {
-        std::fs::write(&host.path, &host.value).with_context(|| format!("write {} to {}", host.value, host.path))?;
-        skyward_sys::kmsg(&format!("{} is {}", host.path, host.value))?;
+        match std::fs::write(&host.path, &host.value) {
+            Ok(()) => skyward_sys::kmsg(&format!("{} is {}", host.path, host.value))?,
+            Err(e) => skyward_sys::kmsg(&format!("{} is not set: {e:#}", host.path))?,
+        }
     }
     if !cfg.owners.is_empty() {
         let handed = hand_over(&cfg.owners)?;
@@ -772,6 +780,8 @@ fn recovery() -> Result<()> {
             bcb::clear(&misc)?;
         }
         let cfg = DeviceConfig::load(Path::new("/").join(ramdisk::CONFIG))?;
+        skyward_vab::set_ab(cfg.device.ab);
+        skyward_sys::kmsg("pd2217: the stock build properties are kept for the key service")?;
         skyward_sys::kmsg(&format!(
             "{} {} recovery up, misc command {:?} args {:?}, asking for {:?}",
             cfg.device.shown_model.as_deref().unwrap_or(&cfg.device.codename),

@@ -178,13 +178,15 @@ pub fn device(dir: &Path, name: &str, slot: Slot) -> PathBuf {
     dir.join(format!("{name}{}", slot.suffix()))
 }
 
-/// The partitions `kind` fits that this phone has in both slots, among the
-/// links in `dir`, the likeliest first.
+/// The partitions `kind` fits that this phone has, among the links in
+/// `dir`, the likeliest first. A phone that keeps one copy of each
+/// partition has one of each, named without a slot suffix.
 pub fn partitions(kind: ImageKind, dir: &Path) -> Result<Vec<&'static str>> {
     let mut found = Vec::new();
+    let slots: &[Slot] = if skyward_vab::is_ab() { &[Slot::A, Slot::B] } else { &[Slot::A] };
     for name in kind.partitions() {
         let mut has = true;
-        for slot in [Slot::A, Slot::B] {
+        for &slot in slots {
             let path = device(dir, name, slot);
             has &= path.try_exists().with_context(|| format!("look for {}", path.display()))?;
         }

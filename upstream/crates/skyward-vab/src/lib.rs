@@ -3,6 +3,7 @@ use prost::Message;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
+use std::sync::atomic::{AtomicI8, Ordering};
 
 #[cfg(target_os = "android")]
 pub mod boot;
@@ -22,8 +23,42 @@ pub enum Slot {
     B,
 }
 
+/// Whether the phone keeps two slots: `-1` until something says, then the
+/// answer the bootloader's `androidboot.slot_suffix` or the device
+/// configuration gave.
+static AB: AtomicI8 = AtomicI8::new(-1);
+
+/// Tell the library whether this phone is A/B. The device configuration
+/// says so where the bootloader leaves no slot suffix, as on the phones
+/// whose recovery and boot partitions are single.
+pub fn set_ab(ab: bool) {
+    AB.store(if ab { 1 } else { 0 }, Ordering::Relaxed);
+}
+
+/// Whether the phone keeps two slots. Host builds read no bootloader
+/// parameters and are taken as A/B, as the tests and the packer expect.
+pub fn is_ab() -> bool {
+    match AB.load(Ordering::Relaxed) {
+        0 => false,
+        1 => true,
+        _ => {
+            #[cfg(target_os = "android")]
+            let ab = skyward_block::slot_suffix().ok().flatten().is_some();
+            #[cfg(not(target_os = "android"))]
+            let ab = true;
+            set_ab(ab);
+            ab
+        }
+    }
+}
+
 impl Slot {
+    /// The slot's suffix in partition names: empty on a phone that keeps
+    /// one copy of each partition.
     pub fn suffix(self) -> &'static str {
+        if !is_ab() {
+            return "";
+        }
         match self {
             Slot::A => "_a",
             Slot::B => "_b",
@@ -78,6 +113,13 @@ pub fn current_slot() -> Result<Option<Slot>> {
         None => Ok(None),
         Some(s) => Slot::from_suffix(&s).map(Some).ok_or_else(|| anyhow!("slot suffix {s:?}")),
     }
+}
+
+/// The slot whose partitions the recovery works with: the booted slot, and
+/// `A` on a phone that keeps one copy of each partition and names it
+/// without a suffix.
+pub fn device_slot() -> Result<Slot> {
+    Ok(current_slot()?.unwrap_or(Slot::A))
 }
 
 /// Virtual A/B update phase as libsnapshot records it. Anything but `None`
