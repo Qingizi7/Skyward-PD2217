@@ -1,4 +1,4 @@
-# Skyward Recovery for iQOO 10（PD2217 / V2217A）
+# Skyward Recovery for iQOO 10 / 10Pro（PD2217 / V2217A）
 
 vivo iQOO 10 的第三方 Recovery，基于 [Kirk Lin](https://github.com/kirklin) 的 [Skyward](https://github.com/kirklin/skyward)，
 并参考 [Qingizi7/Skyward-PD2301](https://github.com/Qingizi7/Skyward-PD2301) 的 iQOO Neo8 适配移植。
