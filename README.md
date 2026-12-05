@@ -139,10 +139,9 @@ Skyward 的 fastbootd 使用 AOSP 标准 `VID_18D1 & PID_4EE0`，接口类为
 ## 开发人员名单
 
 - 致谢：原作者 [Kirk Lin](https://github.com/kirklin) —— Skyward 本体
-- PD2301 适配：**酷安 @TNTHe（GitHub [@Qingizi7](https://github.com/Qingizi7)）、@Moecho**
-- PD2217 适配：在 PD2301 版本基础上的移植
+- 适配工作：酷安 @TNTHe（GitHub [@Qingizi7](https://github.com/Qingizi7)）、@Moecho**
 
-免费资源，禁止倒卖。如果你是买来的，那么就是被骗了。
+免费资源，禁止倒卖。
 
 ## 许可证
 
