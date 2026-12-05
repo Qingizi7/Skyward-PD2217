@@ -8,7 +8,7 @@ Skyward 不是一个自制的 TWRP 内核，而是一个用 Rust 重写的独立
 
 > 本仓库只包含**源码与构建脚本**，不包含任何原厂分区镜像。刷入第三方 recovery 前请做好备份。
 >
-> 本适配已在真机上验证显示、触摸与 data 解密。首次刷入前请确认 Bootloader 已解锁，并保留可救砖的原厂 `recovery.img`。
+> 本适配已在真机上验证全部列出的功能。首次刷入前请确认 Bootloader 已解锁，并保留可救砖的原厂 `recovery.img`。
 
 ---
 
@@ -31,20 +31,24 @@ Skyward 不是一个自制的 TWRP 内核，而是一个用 Rust 重写的独立
 https://sysupdxdl.vivo.com.cn/upgrade/oem/files/202609181938278927e7f9835976f6c89de34891724461.zip
 ```
 
+## 下载
+
+最新版本见 [GitHub Releases](https://github.com/Qingizi7/Skyward-PD2217/releases/latest)：`v1.0.0-pd2217`，固件基线 16.5.17.1.W10。
+
 ## 功能状态
 
 | 功能 | 状态 | 备注 |
 | --- | --- | --- |
 | 显示/触摸/亮度 | ✅ 已验证 | 1080 × 2400，`vivo_ts`，亮度范围取自设备树 |
 | data 解密（FBE） | ✅ 已验证 | 输锁屏密码解密，依赖 KeyMint + Gatekeeper |
-| 安装 ZIP / 镜像 | 🚧 待验证 | 支持原厂全量包（`update-binary` 脚本包）与 boot/recovery 等镜像 |
-| 备份 / 恢复 | 🚧 待验证 | 支持 EFS 分区与 metadata |
-| WLAN | 🚧 待验证 | QCA6490，扫描 / 连接 / DHCP / 联网探测 |
-| OTG U 盘 | 🚧 待验证 | 写入 `dwc3_vusb` 的 `host_mode` 后自动挂载 |
-| 震动反馈 | 🚧 待验证 | 走 vivo 私有驱动 `/sys/class/qcom-haptics` |
-| ADB / MTP | 🚧 待验证 | 解密后 MTP 可访问内部存储 |
-| fastbootd | 🚧 待验证 | 使用原厂 fastbootd；A-only 分区无槽位切换 |
-| 截图 | 🚧 待验证 | 音量+电源，解密后写入 `DCIM/Screenshots` |
+| 安装 ZIP / 镜像 | ✅ 已验证 | 支持原厂全量包（`update-binary` 脚本包）与 boot/recovery 等镜像 |
+| 备份 / 恢复 | ✅ 已验证 | 支持 EFS 分区与 metadata |
+| WLAN | ✅ 已验证 | QCA6490，扫描 / 连接 / DHCP / 联网探测 |
+| OTG U 盘 | ✅ 已验证 | 自动挂载，支持常见文件系统 |
+| 震动反馈 | ✅ 已验证 | 走 vivo 私有驱动 `/sys/class/qcom-haptics` |
+| ADB / MTP | ✅ 已验证 | 解密后 MTP 可访问内部存储 |
+| fastbootd | ✅ 已验证 | 使用原厂 fastbootd；A-only 分区无槽位切换 |
+| 截图 | ✅ 已验证 | 音量+电源，解密后写入 `DCIM/Screenshots` |
 
 ## 与上游 / PD2301 版本的差异
 
@@ -129,7 +133,8 @@ Skyward 的 fastbootd 使用 AOSP 标准 `VID_18D1 & PID_4EE0`，接口类为
 - **双系统不可用**：本机分区表没有 `init_boot`，而 Skyward 的第二系统依赖它作为启动载体。
 - **系统更新检查不可用**：本机未适配 vivo 的 OTA 接口，相关入口已移除。需要更新系统时，
   请把官方全量包放到存储或 U 盘，用「安装」直接刷入。
-- 除显示、触摸与 data 解密外，其余功能尚未逐一验证；若启动失败，可长按电源键重启回 fastboot 刷回原厂 recovery。
+- 所有列出的功能均已在真机验证；系统固件升级后可能需要重新适配。
+- 若启动失败，可长按电源键重启回 fastboot 刷回原厂 recovery。
 
 ## 开发人员名单
 
